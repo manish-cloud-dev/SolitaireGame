@@ -4,7 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-class SolitaireGameEngine {
+enum class GameEvent {
+    FLIP, MOVE, FOUNDATION, WIN
+}
+
+class SolitaireGameEngine(
+    private val onEvent: (GameEvent) -> Unit = {}
+) {
     var state by mutableStateOf(SolitaireState())
         private set
 
@@ -45,7 +51,8 @@ class SolitaireGameEngine {
             isWon = false,
             drawCount = drawCount,
             canUndo = false,
-            elapsedSeconds = 0
+            elapsedSeconds = 0,
+            canAutoComplete = false
         )
     }
 
@@ -66,8 +73,10 @@ class SolitaireGameEngine {
         state = previous.copy(
             selection = null,
             canUndo = history.isNotEmpty(),
-            elapsedSeconds = state.elapsedSeconds
+            elapsedSeconds = state.elapsedSeconds,
+            canAutoComplete = checkCanAutoComplete(previous.stock, previous.waste, previous.tableau)
         )
+        onEvent(GameEvent.FLIP)
     }
 
     private fun saveSnapshot() {
@@ -75,6 +84,46 @@ class SolitaireGameEngine {
             history.removeFirst()
         }
         history.addLast(state.copy(selection = null))
+    }
+
+    private fun checkCanAutoComplete(
+        stock: List<Card>,
+        waste: List<Card>,
+        tableau: List<List<Card>>
+    ): Boolean {
+        val allTableauFaceUp = tableau.all { col -> col.all { it.isFaceUp } }
+        val hasRemainingCards = tableau.any { it.isNotEmpty() } || waste.isNotEmpty() || stock.isNotEmpty()
+        return stock.isEmpty() && waste.size <= 1 && allTableauFaceUp && hasRemainingCards
+    }
+
+    fun autoCompleteStep(): Boolean {
+        if (state.isWon) return false
+
+        // Try moving top waste card first
+        state.waste.lastOrNull()?.let { wasteCard ->
+            for (fIdx in 0 until 4) {
+                if (canMoveToFoundation(wasteCard, state.foundations[fIdx])) {
+                    executeMove(Selection(CardLocation.Waste, listOf(wasteCard)), CardLocation.Foundation(fIdx))
+                    return true
+                }
+            }
+        }
+
+        // Try moving lowest eligible tableau top card
+        val candidates = state.tableau.mapIndexedNotNull { colIdx, col ->
+            col.lastOrNull()?.let { colIdx to it }
+        }.sortedBy { it.second.rank.value }
+
+        for ((colIdx, card) in candidates) {
+            for (fIdx in 0 until 4) {
+                if (canMoveToFoundation(card, state.foundations[fIdx])) {
+                    val cardIdx = state.tableau[colIdx].lastIndex
+                    executeMove(Selection(CardLocation.Tableau(colIdx, cardIdx), listOf(card)), CardLocation.Foundation(fIdx))
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     fun drawFromStock() {
@@ -94,8 +143,10 @@ class SolitaireGameEngine {
                 waste = currentWaste,
                 selection = null,
                 moves = state.moves + 1,
-                canUndo = history.isNotEmpty()
+                canUndo = history.isNotEmpty(),
+                canAutoComplete = checkCanAutoComplete(currentStock, currentWaste, state.tableau)
             )
+            onEvent(GameEvent.FLIP)
         } else if (currentWaste.isNotEmpty()) {
             saveSnapshot()
             val recycled = currentWaste.reversed().map { it.copy(isFaceUp = false) }
@@ -104,10 +155,13 @@ class SolitaireGameEngine {
                 waste = emptyList(),
                 selection = null,
                 moves = state.moves + 1,
-                canUndo = history.isNotEmpty()
+                canUndo = history.isNotEmpty(),
+                canAutoComplete = false
             )
+            onEvent(GameEvent.FLIP)
         }
     }
+
     fun onWasteClick() {
         if (state.isWon || state.waste.isEmpty()) return
         val topWaste = state.waste.last()
@@ -175,8 +229,10 @@ class SolitaireGameEngine {
                     tableau = updatedTableau,
                     selection = null,
                     moves = state.moves + 1,
-                    canUndo = history.isNotEmpty()
+                    canUndo = history.isNotEmpty(),
+                    canAutoComplete = checkCanAutoComplete(state.stock, state.waste, updatedTableau)
                 )
+                onEvent(GameEvent.FLIP)
             }
             return
         }
@@ -206,7 +262,6 @@ class SolitaireGameEngine {
             )
         }
     }
-
     fun handleDragDrop(source: CardLocation, target: CardLocation): Boolean {
         if (state.isWon) return false
         val cardsToMove: List<Card> = when (source) {
@@ -237,6 +292,7 @@ class SolitaireGameEngine {
             is CardLocation.Waste -> false
         }
     }
+
     fun autoMoveToFoundation(location: CardLocation) {
         if (state.isWon) return
         val cardToMove: Card = when (location) {
@@ -309,7 +365,15 @@ class SolitaireGameEngine {
             selection = null,
             moves = state.moves + 1,
             isWon = won,
-            canUndo = history.isNotEmpty()
+            canUndo = history.isNotEmpty(),
+            canAutoComplete = !won && checkCanAutoComplete(state.stock, newWaste, newTableau)
         )
+
+        when {
+            won -> onEvent(GameEvent.WIN)
+            destination is CardLocation.Foundation -> onEvent(GameEvent.FOUNDATION)
+            else -> onEvent(GameEvent.MOVE)
+        }
     }
 }
+
