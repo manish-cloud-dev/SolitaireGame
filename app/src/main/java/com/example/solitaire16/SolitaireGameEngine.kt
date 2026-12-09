@@ -1,0 +1,239 @@
+package com.example.solitaire16
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+class SolitaireGameEngine {
+    var state by mutableStateOf(SolitaireState())
+        private set
+
+    init {
+        newGame()
+    }
+
+    fun newGame() {
+        val deck = mutableListOf<Card>()
+        for (suit in Suit.entries) {
+            for (rank in Rank.entries) {
+                deck.add(Card(suit = suit, rank = rank, isFaceUp = false))
+            }
+        }
+        deck.shuffle()
+
+        val tableau = MutableList(7) { mutableListOf<Card>() }
+        var deckIndex = 0
+        for (col in 0 until 7) {
+            for (row in 0..col) {
+                val isTop = (row == col)
+                tableau[col].add(deck[deckIndex++].copy(isFaceUp = isTop))
+            }
+        }
+
+        val remainingStock = deck.subList(deckIndex, deck.size).map { it.copy(isFaceUp = false) }
+
+        state = SolitaireState(
+            stock = remainingStock,
+            waste = emptyList(),
+            foundations = List(4) { emptyList() },
+            tableau = tableau,
+            selection = null,
+            moves = 0,
+            isWon = false
+        )
+    }
+
+    fun drawFromStock() {
+        if (state.isWon) return
+        val currentStock = state.stock.toMutableList()
+        val currentWaste = state.waste.toMutableList()
+
+        if (currentStock.isNotEmpty()) {
+            val drawn = currentStock.removeAt(currentStock.lastIndex).copy(isFaceUp = true)
+            currentWaste.add(drawn)
+            state = state.copy(
+                stock = currentStock,
+                waste = currentWaste,
+                selection = null,
+                moves = state.moves + 1
+            )
+        } else if (currentWaste.isNotEmpty()) {
+            val recycled = currentWaste.reversed().map { it.copy(isFaceUp = false) }
+            state = state.copy(
+                stock = recycled,
+                waste = emptyList(),
+                selection = null,
+                moves = state.moves + 1
+            )
+        }
+    }
+    fun onWasteClick() {
+        if (state.isWon || state.waste.isEmpty()) return
+        val topWaste = state.waste.last()
+        val currentSel = state.selection
+
+        if (currentSel?.location is CardLocation.Waste) {
+            state = state.copy(selection = null)
+        } else {
+            state = state.copy(
+                selection = Selection(CardLocation.Waste, listOf(topWaste))
+            )
+        }
+    }
+
+    fun onFoundationClick(foundationIndex: Int) {
+        if (state.isWon) return
+        val currentSel = state.selection
+        val targetPile = state.foundations[foundationIndex]
+
+        if (currentSel == null) {
+            if (targetPile.isNotEmpty()) {
+                state = state.copy(
+                    selection = Selection(
+                        CardLocation.Foundation(foundationIndex),
+                        listOf(targetPile.last())
+                    )
+                )
+            }
+            return
+        }
+
+        if (currentSel.cards.size == 1 && canMoveToFoundation(currentSel.cards.first(), targetPile)) {
+            executeMove(currentSel, CardLocation.Foundation(foundationIndex))
+        } else {
+            state = state.copy(selection = null)
+        }
+    }
+
+    fun onTableauClick(colIndex: Int, cardIndex: Int) {
+        if (state.isWon) return
+        val column = state.tableau[colIndex]
+        val currentSel = state.selection
+
+        // Empty column clicked
+        if (column.isEmpty()) {
+            if (currentSel != null && canMoveToTableau(currentSel.cards.first(), column)) {
+                executeMove(currentSel, CardLocation.Tableau(colIndex, 0))
+            } else {
+                state = state.copy(selection = null)
+            }
+            return
+        }
+
+        val validIdx = cardIndex.coerceIn(0, column.lastIndex)
+        val clickedCard = column[validIdx]
+
+        // Flip top face-down card if clicked
+        if (!clickedCard.isFaceUp) {
+            if (validIdx == column.lastIndex) {
+                val updatedTableau = state.tableau.mapIndexed { idx, list ->
+                    if (idx == colIndex) {
+                        list.dropLast(1) + clickedCard.copy(isFaceUp = true)
+                    } else list
+                }
+                state = state.copy(tableau = updatedTableau, selection = null)
+            }
+            return
+        }
+
+        if (currentSel == null) {
+            val stackToSelect = column.subList(validIdx, column.size)
+            state = state.copy(
+                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect)
+            )
+            return
+        }
+
+        if (currentSel.location is CardLocation.Tableau &&
+            currentSel.location.colIndex == colIndex &&
+            currentSel.location.cardIndex == validIdx
+        ) {
+            state = state.copy(selection = null)
+            return
+        }
+
+        if (canMoveToTableau(currentSel.cards.first(), column)) {
+            executeMove(currentSel, CardLocation.Tableau(colIndex, column.size))
+        } else {
+            val stackToSelect = column.subList(validIdx, column.size)
+            state = state.copy(
+                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect)
+            )
+        }
+    }
+    fun autoMoveToFoundation(location: CardLocation) {
+        if (state.isWon) return
+        val cardToMove: Card = when (location) {
+            is CardLocation.Waste -> state.waste.lastOrNull() ?: return
+            is CardLocation.Tableau -> {
+                val col = state.tableau[location.colIndex]
+                if (location.cardIndex != col.lastIndex) return
+                col.lastOrNull()?.takeIf { it.isFaceUp } ?: return
+            }
+            is CardLocation.Foundation -> return
+        }
+
+        for (fIdx in 0 until 4) {
+            if (canMoveToFoundation(cardToMove, state.foundations[fIdx])) {
+                executeMove(Selection(location, listOf(cardToMove)), CardLocation.Foundation(fIdx))
+                return
+            }
+        }
+    }
+
+    private fun canMoveToFoundation(card: Card, foundation: List<Card>): Boolean {
+        return if (foundation.isEmpty()) {
+            card.rank == Rank.ACE
+        } else {
+            val top = foundation.last()
+            top.suit == card.suit && card.rank.value == top.rank.value + 1
+        }
+    }
+
+    private fun canMoveToTableau(card: Card, column: List<Card>): Boolean {
+        return if (column.isEmpty()) {
+            card.rank == Rank.KING
+        } else {
+            val top = column.last()
+            top.isFaceUp && top.suit.isRed != card.suit.isRed && card.rank.value == top.rank.value - 1
+        }
+    }
+
+    private fun executeMove(selection: Selection, destination: CardLocation) {
+        var newWaste = state.waste.toMutableList()
+        val newFoundations = state.foundations.map { it.toMutableList() }
+        val newTableau = state.tableau.map { it.toMutableList() }
+
+        // Remove from source
+        when (val src = selection.location) {
+            is CardLocation.Waste -> newWaste.removeAt(newWaste.lastIndex)
+            is CardLocation.Foundation -> newFoundations[src.index].removeAt(newFoundations[src.index].lastIndex)
+            is CardLocation.Tableau -> {
+                val col = newTableau[src.colIndex]
+                val remaining = col.subList(0, src.cardIndex).toMutableList()
+                if (remaining.isNotEmpty() && !remaining.last().isFaceUp) {
+                    remaining[remaining.lastIndex] = remaining.last().copy(isFaceUp = true)
+                }
+                newTableau[src.colIndex] = remaining
+            }
+        }
+
+        // Add to destination
+        when (destination) {
+            is CardLocation.Foundation -> newFoundations[destination.index].addAll(selection.cards)
+            is CardLocation.Tableau -> newTableau[destination.colIndex].addAll(selection.cards)
+            is CardLocation.Waste -> Unit
+        }
+
+        val won = newFoundations.all { it.size == 13 }
+
+        state = state.copy(
+            waste = newWaste,
+            foundations = newFoundations,
+            tableau = newTableau,
+            selection = null,
+            moves = state.moves + 1,
+            isWon = won
+        )
+    }
+}
