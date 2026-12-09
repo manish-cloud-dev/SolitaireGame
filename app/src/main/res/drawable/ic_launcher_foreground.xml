@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Playing Card Body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,24 L72,24 Q76,24 76,28 L76,80 Q76,84 72,84 L36,84 Q32,84 32,80 L32,28 Q32,24 36,24 Z" />
+    <!-- Gold Card Border -->
+    <path
+        android:strokeColor="#D4AF37"
+        android:strokeWidth="2"
+        android:pathData="M37,26 L71,26 Q74,26 74,29 L74,79 Q74,82 71,82 L37,82 Q34,82 34,79 L34,29 Q34,26 37,26 Z" />
+    <!-- Center Spade Emblem -->
+    <path
+        android:fillColor="#1A1A1A"
+        android:pathData="M54,39 C54,39 43,50 43,57 C43,61 46,64 50,64 C51.8,64 53.2,63 53.5,61.5 L51.5,69 L56.5,69 L54.5,61.5 C54.8,63 56.2,64 58,64 C62,64 65,61 65,57 C65,50 54,39 54,39 Z" />
+</vector>
