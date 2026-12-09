@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Safe-zone centered card icon for Android 12+ / 16 Splash Screen -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,27 L70,27 Q73,27 73,30 L73,78 Q73,81 70,81 L38,81 Q35,81 35,78 L35,30 Q35,27 38,27 Z" />
+    <path
+        android:fillColor="#D32F2F"
+        android:pathData="M54,43 L62,54 L54,65 L46,54 Z" />
+</vector>
