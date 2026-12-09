@@ -5,7 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 enum class GameEvent {
-    FLIP, MOVE, FOUNDATION, WIN
+    FLIP, MOVE, FOUNDATION, HINT, WIN
 }
 
 class SolitaireGameEngine(
@@ -52,10 +52,10 @@ class SolitaireGameEngine(
             drawCount = drawCount,
             canUndo = false,
             elapsedSeconds = 0,
-            canAutoComplete = false
+            canAutoComplete = false,
+            activeHint = null
         )
     }
-
     fun toggleDrawMode() {
         val nextMode = if (state.drawCount == 1) 3 else 1
         newGame(drawCount = nextMode)
@@ -67,11 +67,111 @@ class SolitaireGameEngine(
         }
     }
 
+    fun clearHint() {
+        if (state.activeHint != null) {
+            state = state.copy(activeHint = null)
+        }
+    }
+
+    fun requestHint() {
+        if (state.isWon) return
+        val hint = findBestHint()
+        state = state.copy(activeHint = hint, selection = null)
+        onEvent(GameEvent.HINT)
+    }
+
+    private fun findBestHint(): HintMove {
+        // 1. Move Waste or Tableau top card to Foundation
+        state.waste.lastOrNull()?.let { card ->
+            for (fIdx in 0 until 4) {
+                if (canMoveToFoundation(card, state.foundations[fIdx])) {
+                    return HintMove(
+                        source = CardLocation.Waste,
+                        destination = CardLocation.Foundation(fIdx),
+                        description = "Move ${card.rank.label}${card.suit.symbol} to Foundation"
+                    )
+                }
+            }
+        }
+        for (colIdx in 0 until 7) {
+            val col = state.tableau[colIdx]
+            val topCard = col.lastOrNull()?.takeIf { it.isFaceUp } ?: continue
+            for (fIdx in 0 until 4) {
+                if (canMoveToFoundation(topCard, state.foundations[fIdx])) {
+                    return HintMove(
+                        source = CardLocation.Tableau(colIdx, col.lastIndex),
+                        destination = CardLocation.Foundation(fIdx),
+                        description = "Move ${topCard.rank.label}${topCard.suit.symbol} to Foundation"
+                    )
+                }
+            }
+        }
+
+        // 2. Flip a face-down top card in Tableau
+        for (colIdx in 0 until 7) {
+            val col = state.tableau[colIdx]
+            val topCard = col.lastOrNull()
+            if (topCard != null && !topCard.isFaceUp) {
+                return HintMove(
+                    source = CardLocation.Tableau(colIdx, col.lastIndex),
+                    destination = null,
+                    description = "Tap Column ${colIdx + 1} to flip card"
+                )
+            }
+        }
+
+        // 3. Move a Tableau stack that uncovers a face-down card or empties a column
+        for (srcCol in 0 until 7) {
+            val col = state.tableau[srcCol]
+            val firstFaceUpIdx = col.indexOfFirst { it.isFaceUp }
+            if (firstFaceUpIdx == -1) continue
+            val leadCard = col[firstFaceUpIdx]
+            if (firstFaceUpIdx == 0 && leadCard.rank == Rank.KING) continue
+
+            for (dstCol in 0 until 7) {
+                if (srcCol == dstCol) continue
+                val dstList = state.tableau[dstCol]
+                if (canMoveToTableau(leadCard, dstList)) {
+                    val dstIdx = (dstList.lastIndex).coerceAtLeast(0)
+                    return HintMove(
+                        source = CardLocation.Tableau(srcCol, firstFaceUpIdx),
+                        destination = CardLocation.Tableau(dstCol, dstIdx),
+                        description = "Move ${leadCard.rank.label}${leadCard.suit.symbol} to Column ${dstCol + 1}"
+                    )
+                }
+            }
+        }
+
+        // 4. Move Waste card to Tableau
+        state.waste.lastOrNull()?.let { wasteCard ->
+            for (dstCol in 0 until 7) {
+                val dstList = state.tableau[dstCol]
+                if (canMoveToTableau(wasteCard, dstList)) {
+                    val dstIdx = (dstList.lastIndex).coerceAtLeast(0)
+                    return HintMove(
+                        source = CardLocation.Waste,
+                        destination = CardLocation.Tableau(dstCol, dstIdx),
+                        description = "Play ${wasteCard.rank.label}${wasteCard.suit.symbol} to Column ${dstCol + 1}"
+                    )
+                }
+            }
+        }
+
+        // 5. Draw or Recycle Stock
+        return if (state.stock.isNotEmpty()) {
+            HintMove(CardLocation.Stock, null, "Draw from Stock pile")
+        } else if (state.waste.isNotEmpty()) {
+            HintMove(CardLocation.Stock, null, "Tap Stock to recycle Waste")
+        } else {
+            HintMove(CardLocation.Stock, null, "No moves left — try Undo or Shuffle")
+        }
+    }
     fun undo() {
         if (history.isEmpty() || state.isWon) return
         val previous = history.removeLast()
         state = previous.copy(
             selection = null,
+            activeHint = null,
             canUndo = history.isNotEmpty(),
             elapsedSeconds = state.elapsedSeconds,
             canAutoComplete = checkCanAutoComplete(previous.stock, previous.waste, previous.tableau)
@@ -83,7 +183,7 @@ class SolitaireGameEngine(
         if (history.size >= 100) {
             history.removeFirst()
         }
-        history.addLast(state.copy(selection = null))
+        history.addLast(state.copy(selection = null, activeHint = null))
     }
 
     private fun checkCanAutoComplete(
@@ -99,7 +199,6 @@ class SolitaireGameEngine(
     fun autoCompleteStep(): Boolean {
         if (state.isWon) return false
 
-        // Try moving top waste card first
         state.waste.lastOrNull()?.let { wasteCard ->
             for (fIdx in 0 until 4) {
                 if (canMoveToFoundation(wasteCard, state.foundations[fIdx])) {
@@ -109,7 +208,6 @@ class SolitaireGameEngine(
             }
         }
 
-        // Try moving lowest eligible tableau top card
         val candidates = state.tableau.mapIndexedNotNull { colIdx, col ->
             col.lastOrNull()?.let { colIdx to it }
         }.sortedBy { it.second.rank.value }
@@ -125,7 +223,6 @@ class SolitaireGameEngine(
         }
         return false
     }
-
     fun drawFromStock() {
         if (state.isWon) return
         val currentStock = state.stock.toMutableList()
@@ -142,6 +239,7 @@ class SolitaireGameEngine(
                 stock = currentStock,
                 waste = currentWaste,
                 selection = null,
+                activeHint = null,
                 moves = state.moves + 1,
                 canUndo = history.isNotEmpty(),
                 canAutoComplete = checkCanAutoComplete(currentStock, currentWaste, state.tableau)
@@ -154,6 +252,7 @@ class SolitaireGameEngine(
                 stock = recycled,
                 waste = emptyList(),
                 selection = null,
+                activeHint = null,
                 moves = state.moves + 1,
                 canUndo = history.isNotEmpty(),
                 canAutoComplete = false
@@ -168,10 +267,11 @@ class SolitaireGameEngine(
         val currentSel = state.selection
 
         if (currentSel?.location is CardLocation.Waste) {
-            state = state.copy(selection = null)
+            state = state.copy(selection = null, activeHint = null)
         } else {
             state = state.copy(
-                selection = Selection(CardLocation.Waste, listOf(topWaste))
+                selection = Selection(CardLocation.Waste, listOf(topWaste)),
+                activeHint = null
             )
         }
     }
@@ -187,7 +287,8 @@ class SolitaireGameEngine(
                     selection = Selection(
                         CardLocation.Foundation(foundationIndex),
                         listOf(targetPile.last())
-                    )
+                    ),
+                    activeHint = null
                 )
             }
             return
@@ -196,10 +297,9 @@ class SolitaireGameEngine(
         if (currentSel.cards.size == 1 && canMoveToFoundation(currentSel.cards.first(), targetPile)) {
             executeMove(currentSel, CardLocation.Foundation(foundationIndex))
         } else {
-            state = state.copy(selection = null)
+            state = state.copy(selection = null, activeHint = null)
         }
     }
-
     fun onTableauClick(colIndex: Int, cardIndex: Int) {
         if (state.isWon) return
         val column = state.tableau[colIndex]
@@ -209,7 +309,7 @@ class SolitaireGameEngine(
             if (currentSel != null && canMoveToTableau(currentSel.cards.first(), column)) {
                 executeMove(currentSel, CardLocation.Tableau(colIndex, 0))
             } else {
-                state = state.copy(selection = null)
+                state = state.copy(selection = null, activeHint = null)
             }
             return
         }
@@ -228,6 +328,7 @@ class SolitaireGameEngine(
                 state = state.copy(
                     tableau = updatedTableau,
                     selection = null,
+                    activeHint = null,
                     moves = state.moves + 1,
                     canUndo = history.isNotEmpty(),
                     canAutoComplete = checkCanAutoComplete(state.stock, state.waste, updatedTableau)
@@ -240,7 +341,8 @@ class SolitaireGameEngine(
         if (currentSel == null) {
             val stackToSelect = column.subList(validIdx, column.size).toList()
             state = state.copy(
-                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect)
+                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect),
+                activeHint = null
             )
             return
         }
@@ -249,7 +351,7 @@ class SolitaireGameEngine(
             currentSel.location.colIndex == colIndex &&
             currentSel.location.cardIndex == validIdx
         ) {
-            state = state.copy(selection = null)
+            state = state.copy(selection = null, activeHint = null)
             return
         }
 
@@ -258,10 +360,12 @@ class SolitaireGameEngine(
         } else {
             val stackToSelect = column.subList(validIdx, column.size).toList()
             state = state.copy(
-                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect)
+                selection = Selection(CardLocation.Tableau(colIndex, validIdx), stackToSelect),
+                activeHint = null
             )
         }
     }
+
     fun handleDragDrop(source: CardLocation, target: CardLocation): Boolean {
         if (state.isWon) return false
         val cardsToMove: List<Card> = when (source) {
@@ -272,6 +376,7 @@ class SolitaireGameEngine(
                 if (source.cardIndex !in col.indices || !col[source.cardIndex].isFaceUp) return false
                 col.subList(source.cardIndex, col.size).toList()
             }
+            is CardLocation.Stock -> return false
         }
 
         val selection = Selection(source, cardsToMove)
@@ -289,10 +394,9 @@ class SolitaireGameEngine(
                     true
                 } else false
             }
-            is CardLocation.Waste -> false
+            is CardLocation.Waste, is CardLocation.Stock -> false
         }
     }
-
     fun autoMoveToFoundation(location: CardLocation) {
         if (state.isWon) return
         val cardToMove: Card = when (location) {
@@ -302,7 +406,7 @@ class SolitaireGameEngine(
                 if (location.cardIndex != col.lastIndex) return
                 col.lastOrNull()?.takeIf { it.isFaceUp } ?: return
             }
-            is CardLocation.Foundation -> return
+            is CardLocation.Foundation, is CardLocation.Stock -> return
         }
 
         for (fIdx in 0 until 4) {
@@ -348,12 +452,13 @@ class SolitaireGameEngine(
                 }
                 newTableau[src.colIndex] = remaining
             }
+            is CardLocation.Stock -> Unit
         }
 
         when (destination) {
             is CardLocation.Foundation -> newFoundations[destination.index].addAll(selection.cards)
             is CardLocation.Tableau -> newTableau[destination.colIndex].addAll(selection.cards)
-            is CardLocation.Waste -> Unit
+            is CardLocation.Waste, is CardLocation.Stock -> Unit
         }
 
         val won = newFoundations.all { it.size == 13 }
@@ -363,6 +468,7 @@ class SolitaireGameEngine(
             foundations = newFoundations,
             tableau = newTableau,
             selection = null,
+            activeHint = null,
             moves = state.moves + 1,
             isWon = won,
             canUndo = history.isNotEmpty(),
@@ -376,4 +482,3 @@ class SolitaireGameEngine(
         }
     }
 }
-
