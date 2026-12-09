@@ -54,5 +54,8 @@ data class SolitaireState(
     val tableau: List<List<Card>> = List(7) { emptyList() },
     val selection: Selection? = null,
     val moves: Int = 0,
-    val isWon: Boolean = false
+    val isWon: Boolean = false,
+    val drawCount: Int = 1,
+    val canUndo: Boolean = false,
+    val elapsedSeconds: Int = 0
 )
