@@ -1,0 +1,2 @@
+# SolitaireGame
+SOLITARE GAME
