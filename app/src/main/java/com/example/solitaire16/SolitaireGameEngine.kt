@@ -161,7 +161,8 @@ class SolitaireGameEngine {
             )
         }
     }
-    fun autoMoveToFoundation(location: CardLocation) {
+
+        fun autoMoveToFoundation(location: CardLocation) {
         if (state.isWon) return
         val cardToMove: Card = when (location) {
             is CardLocation.Waste -> state.waste.lastOrNull() ?: return
@@ -200,9 +201,9 @@ class SolitaireGameEngine {
     }
 
     private fun executeMove(selection: Selection, destination: CardLocation) {
-        var newWaste = state.waste.toMutableList()
-        val newFoundations = state.foundations.map { it.toMutableList() }
-        val newTableau = state.tableau.map { it.toMutableList() }
+        val newWaste = state.waste.toMutableList()
+        val newFoundations = state.foundations.mapTo(mutableListOf()) { it.toMutableList() }
+        val newTableau = state.tableau.mapTo(mutableListOf()) { it.toMutableList() }
 
         // Remove from source
         when (val src = selection.location) {
@@ -217,6 +218,27 @@ class SolitaireGameEngine {
                 newTableau[src.colIndex] = remaining
             }
         }
+
+        // Add to destination
+        when (destination) {
+            is CardLocation.Foundation -> newFoundations[destination.index].addAll(selection.cards)
+            is CardLocation.Tableau -> newTableau[destination.colIndex].addAll(selection.cards)
+            is CardLocation.Waste -> Unit
+        }
+
+        val won = newFoundations.all { it.size == 13 }
+
+        state = state.copy(
+            waste = newWaste,
+            foundations = newFoundations,
+            tableau = newTableau,
+            selection = null,
+            moves = state.moves + 1,
+            isWon = won
+        )
+    }
+}
+
 
         // Add to destination
         when (destination) {
