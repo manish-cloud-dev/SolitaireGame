@@ -12,6 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -24,9 +27,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -70,16 +76,71 @@ private fun formatTime(seconds: Int): String {
     val secs = seconds % 60
     return String.format(Locale.US, "%02d:%02d", mins, secs)
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SolitaireScreen(onQuitApp: () -> Unit) {
-    val engine = remember { SolitaireGameEngine() }
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val prefs = remember { SolitairePrefs(context) }
+    val soundPlayer = remember { SoundEffectsPlayer(prefs) }
+    var soundEnabled by remember { mutableStateOf(prefs.isSoundEnabled()) }
+    var isAutoCompleting by remember { mutableStateOf(false) }
+    var latestBestScore by remember { mutableStateOf<BestScore?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { soundPlayer.release() }
+    }
+
+    val engine = remember {
+        SolitaireGameEngine { event ->
+            when (event) {
+                GameEvent.FLIP -> {
+                    soundPlayer.playFlip()
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                GameEvent.MOVE -> {
+                    soundPlayer.playDrop()
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                GameEvent.FOUNDATION -> {
+                    soundPlayer.playFoundation()
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                GameEvent.WIN -> {
+                    soundPlayer.playWin()
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+        }
+    }
+
     val state = engine.state
     val dragState = remember { DragState() }
     var showRestartDialog by remember { mutableStateOf(false) }
     var showQuitDialog by remember { mutableStateOf(false) }
+    var showStatsDialog by remember { mutableStateOf(false) }
     var pendingDrawToggle by remember { mutableStateOf(false) }
 
+    // Record high score when game is won
+    LaunchedEffect(state.isWon) {
+        if (state.isWon) {
+            isAutoCompleting = false
+            latestBestScore = prefs.recordWin(state.drawCount, state.moves, state.elapsedSeconds)
+        }
+    }
+
+    // Auto-complete cascade loop
+    LaunchedEffect(isAutoCompleting) {
+        while (isAutoCompleting && !state.isWon) {
+            delay(110L)
+            if (!engine.autoCompleteStep()) {
+                isAutoCompleting = false
+            }
+        }
+    }
+
+    // Live game timer
     LaunchedEffect(state.moves, state.isWon) {
         while (!state.isWon && state.moves > 0) {
             delay(1000L)
@@ -99,12 +160,12 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                         Text(
                             text = "Solitaire",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             color = Color.White
                         )
                         Text(
-                            text = "Moves: ${state.moves}  •  ${formatTime(state.elapsedSeconds)}",
-                            fontSize = 12.sp,
+                            text = "${state.moves}m • ${formatTime(state.elapsedSeconds)}",
+                            fontSize = 11.sp,
                             color = Color(0xFFB9F6CA)
                         )
                     }
@@ -121,7 +182,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                         },
                         label = {
                             Text(
-                                text = "Draw ${state.drawCount}",
+                                text = "D${state.drawCount}",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -131,25 +192,45 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                             labelColor = Color.White,
                             selectedContainerColor = Color(0xFFFFD54F),
                             selectedLabelColor = Color(0xFF1A1A1A)
-                        ),
-                        modifier = Modifier.padding(end = 2.dp)
+                        )
                     )
 
                     IconButton(
                         onClick = { engine.undo() },
-                        enabled = state.canUndo && !state.isWon
+                        enabled = state.canUndo && !state.isWon && !isAutoCompleting
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Undo,
-                            contentDescription = "Undo Move",
+                            contentDescription = "Undo",
                             tint = if (state.canUndo && !state.isWon) Color.White else Color(0x55FFFFFF)
+                        )
+                    }
+
+                    IconButton(onClick = { showStatsDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.EmojiEvents,
+                            contentDescription = "Best Scores",
+                            tint = Color(0xFFFFD54F)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            soundEnabled = !soundEnabled
+                            prefs.setSoundEnabled(soundEnabled)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = "Toggle Sound",
+                            tint = Color.White
                         )
                     }
 
                     IconButton(onClick = { showRestartDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Restart & Shuffle",
+                            contentDescription = "Restart",
                             tint = Color(0xFFFFD54F)
                         )
                     }
@@ -157,7 +238,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                     IconButton(onClick = { showQuitDialog = true }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                            contentDescription = "Quit Game",
+                            contentDescription = "Quit",
                             tint = Color(0xFFFF8A80)
                         )
                     }
@@ -240,7 +321,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                                         height = cardHeight,
                                         isSelected = isWasteSelected,
                                         isGhost = isBeingDragged,
-                                        canDrag = isTopCard && !state.isWon,
+                                        canDrag = isTopCard && !state.isWon && !isAutoCompleting,
                                         modifier = Modifier.offset(x = fanOffset),
                                         onClick = { if (isTopCard) engine.onWasteClick() },
                                         onDoubleClick = { if (isTopCard) engine.autoMoveToFoundation(CardLocation.Waste) },
@@ -275,7 +356,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                                         height = cardHeight,
                                         isSelected = isSelected,
                                         isGhost = isBeingDragged,
-                                        canDrag = !state.isWon,
+                                        canDrag = !state.isWon && !isAutoCompleting,
                                         onClick = { engine.onFoundationClick(i) },
                                         onDragStart = { origin ->
                                             dragState.startDrag(CardLocation.Foundation(i), listOf(topCard), origin)
@@ -309,7 +390,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                                 dragState = dragState,
                                 cardWidth = cardWidth,
                                 cardHeight = cardHeight,
-                                isGameWon = state.isWon,
+                                isGameWon = state.isWon || isAutoCompleting,
                                 onBoundsChanged = { rect -> dragState.tableauBounds[colIdx] = rect },
                                 onCardClick = { cardIdx -> engine.onTableauClick(colIdx, cardIdx) },
                                 onCardDoubleClick = { cardIdx ->
@@ -343,16 +424,67 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                 }
             }
 
+            if (state.canAutoComplete && !state.isWon && !isAutoCompleting) {
+                ExtendedFloatingActionButton(
+                    onClick = { isAutoCompleting = true },
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                    text = { Text("Auto-Complete", fontWeight = FontWeight.Bold) },
+                    containerColor = Color(0xFFFFD54F),
+                    contentColor = Color(0xFF1A1A1A),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp)
+                )
+            }
+
             if (state.isWon) {
                 ConfettiOverlay()
                 WinBannerDialog(
                     moves = state.moves,
                     elapsedSeconds = state.elapsedSeconds,
-                    onPlayAgain = { engine.newGame() },
+                    bestScore = latestBestScore ?: prefs.getBestScore(state.drawCount),
+                    onPlayAgain = {
+                        latestBestScore = null
+                        engine.newGame()
+                    },
                     onQuit = onQuitApp
                 )
             }
         }
+    }
+
+    if (showStatsDialog) {
+        val d1 = prefs.getBestScore(1)
+        val d3 = prefs.getBestScore(3)
+        AlertDialog(
+            onDismissRequest = { showStatsDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.EmojiEvents,
+                    contentDescription = null,
+                    tint = Color(0xFFFFD54F)
+                )
+            },
+            title = { Text("Best Records") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Draw-1 Mode", fontWeight = FontWeight.Bold, color = Color(0xFFFFD54F))
+                    Text(
+                        "Fewest Moves: ${d1.bestMoves ?: "—"}\nFastest Time: ${d1.bestTimeSeconds?.let { formatTime(it) } ?: "—"}"
+                    )
+                    HorizontalDivider()
+                    Text("Draw-3 Mode", fontWeight = FontWeight.Bold, color = Color(0xFFFFD54F))
+                    Text(
+                        "Fewest Moves: ${d3.bestMoves ?: "—"}\nFastest Time: ${d3.bestTimeSeconds?.let { formatTime(it) } ?: "—"}"
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStatsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     if (pendingDrawToggle) {
@@ -365,6 +497,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                 TextButton(
                     onClick = {
                         pendingDrawToggle = false
+                        isAutoCompleting = false
                         engine.toggleDrawMode()
                     }
                 ) {
@@ -388,6 +521,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                 TextButton(
                     onClick = {
                         showRestartDialog = false
+                        isAutoCompleting = false
                         engine.newGame()
                     }
                 ) {
@@ -425,6 +559,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
         )
     }
 }
+
 @Composable
 private fun TableauColumnView(
     colIndex: Int,
@@ -546,6 +681,8 @@ private fun DraggableCardItem(
         )
     }
 }
+
+
 @Composable
 private fun PlayingCardFace(
     card: Card,
@@ -684,6 +821,7 @@ private fun EmptyCardSlot(
 private fun WinBannerDialog(
     moves: Int,
     elapsedSeconds: Int,
+    bestScore: BestScore,
     onPlayAgain: () -> Unit,
     onQuit: () -> Unit
 ) {
@@ -699,9 +837,17 @@ private fun WinBannerDialog(
         },
         title = { Text("You Won!", fontWeight = FontWeight.Bold) },
         text = {
-            Text(
-                "Congratulations! You cleared the deck in $moves moves and ${formatTime(elapsedSeconds)}."
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cleared in $moves moves and ${formatTime(elapsedSeconds)}!")
+                HorizontalDivider()
+                Text(
+                    text = "Best Moves: ${bestScore.bestMoves ?: moves}  •  Best Time: ${
+                        bestScore.bestTimeSeconds?.let { formatTime(it) } ?: formatTime(elapsedSeconds)
+                    }",
+                    fontSize = 13.sp,
+                    color = Color(0xFFFFD54F)
+                )
+            }
         },
         confirmButton = {
             Button(onClick = onPlayAgain) {
@@ -715,3 +861,5 @@ private fun WinBannerDialog(
         }
     )
 }
+
+
