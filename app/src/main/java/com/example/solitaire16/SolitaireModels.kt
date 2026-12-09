@@ -57,5 +57,6 @@ data class SolitaireState(
     val isWon: Boolean = false,
     val drawCount: Int = 1,
     val canUndo: Boolean = false,
-    val elapsedSeconds: Int = 0
+    val elapsedSeconds: Int = 0,
+    val canAutoComplete: Boolean = false
 )
