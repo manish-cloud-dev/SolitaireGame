@@ -6,32 +6,86 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.roundToInt
 
+private class DragState {
+    var activeSource by mutableStateOf<CardLocation?>(null)
+    var draggedCards by mutableStateOf<List<Card>>(emptyList())
+    var cardTopLeftInRoot by mutableStateOf(Offset.Zero)
+    var dragDelta by mutableStateOf(Offset.Zero)
+    var boardOriginInRoot by mutableStateOf(Offset.Zero)
+    val foundationBounds = mutableMapOf<Int, Rect>()
+    val tableauBounds = mutableMapOf<Int, Rect>()
+
+    fun startDrag(source: CardLocation, cards: List<Card>, originInRoot: Offset) {
+        activeSource = source
+        draggedCards = cards
+        cardTopLeftInRoot = originInRoot
+        dragDelta = Offset.Zero
+    }
+
+    fun updateDrag(delta: Offset) {
+        dragDelta += delta
+    }
+
+    fun clear() {
+        activeSource = null
+        draggedCards = emptyList()
+        dragDelta = Offset.Zero
+    }
+}
+
+private fun formatTime(seconds: Int): String {
+    val mins = seconds / 60
+    val secs = seconds % 60
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SolitaireScreen(onQuitApp: () -> Unit) {
     val engine = remember { SolitaireGameEngine() }
     val state = engine.state
+    val dragState = remember { DragState() }
     var showRestartDialog by remember { mutableStateOf(false) }
     var showQuitDialog by remember { mutableStateOf(false) }
+    var pendingDrawToggle by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.moves, state.isWon) {
+        while (!state.isWon && state.moves > 0) {
+            delay(1000L)
+            engine.tickTimer()
+        }
+    }
 
     val feltGradient = Brush.verticalGradient(
         colors = listOf(Color(0xFF0E4A28), Color(0xFF09331B))
@@ -45,17 +99,53 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                         Text(
                             text = "Solitaire",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
+                            fontSize = 18.sp,
                             color = Color.White
                         )
                         Text(
-                            text = "Moves: ${state.moves}",
+                            text = "Moves: ${state.moves}  •  ${formatTime(state.elapsedSeconds)}",
                             fontSize = 12.sp,
                             color = Color(0xFFB9F6CA)
                         )
                     }
                 },
                 actions = {
+                    FilterChip(
+                        selected = state.drawCount == 3,
+                        onClick = {
+                            if (state.moves > 0 && !state.isWon) {
+                                pendingDrawToggle = true
+                            } else {
+                                engine.toggleDrawMode()
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = "Draw ${state.drawCount}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color(0xFF0F4D2A),
+                            labelColor = Color.White,
+                            selectedContainerColor = Color(0xFFFFD54F),
+                            selectedLabelColor = Color(0xFF1A1A1A)
+                        ),
+                        modifier = Modifier.padding(end = 2.dp)
+                    )
+
+                    IconButton(
+                        onClick = { engine.undo() },
+                        enabled = state.canUndo && !state.isWon
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Undo Move",
+                            tint = if (state.canUndo && !state.isWon) Color.White else Color(0x55FFFFFF)
+                        )
+                    }
+
                     IconButton(onClick = { showRestartDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -63,6 +153,7 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                             tint = Color(0xFFFFD54F)
                         )
                     }
+
                     IconButton(onClick = { showQuitDialog = true }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ExitToApp,
@@ -76,26 +167,51 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                 )
             )
         }
-    ) { innerPadding ->
-        Box(
+    ) { innerPadding ->        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(feltGradient)
                 .padding(innerPadding)
                 .padding(horizontal = 6.dp, vertical = 8.dp)
+                .onGloballyPositioned { coords ->
+                    dragState.boardOriginInRoot = coords.boundsInRoot().topLeft
+                }
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val spacing = 4.dp
                 val cardWidth = (maxWidth - spacing * 6) / 7
                 val cardHeight = cardWidth * 1.42f
 
+                fun finishDrag(cardWidthPx: Float, cardHeightPx: Float) {
+                    val src = dragState.activeSource
+                    if (src != null) {
+                        val center = Offset(
+                            x = dragState.cardTopLeftInRoot.x + dragState.dragDelta.x + cardWidthPx / 2f,
+                            y = dragState.cardTopLeftInRoot.y + dragState.dragDelta.y + cardHeightPx / 2f
+                        )
+                        val targetFoundation = dragState.foundationBounds.entries.firstOrNull { (_, rect) ->
+                            rect.inflate(16f).contains(center)
+                        }?.key
+
+                        if (targetFoundation != null) {
+                            engine.handleDragDrop(src, CardLocation.Foundation(targetFoundation))
+                        } else {
+                            val targetTableau = dragState.tableauBounds.entries.firstOrNull { (_, rect) ->
+                                rect.inflate(14f).contains(center)
+                            }?.key
+                            if (targetTableau != null) {
+                                engine.handleDragDrop(src, CardLocation.Tableau(targetTableau, 0))
+                            }
+                        }
+                    }
+                    dragState.clear()
+                }
+
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Top Row: Stock, Waste, Spacer, 4 Foundations
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(spacing)
                     ) {
-                        // Stock Pile
                         StockSlot(
                             count = state.stock.size,
                             width = cardWidth,
@@ -103,52 +219,84 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                             onClick = { engine.drawFromStock() }
                         )
 
-                        // Waste Pile
-                        val topWaste = state.waste.lastOrNull()
-                        val isWasteSelected = state.selection?.location is CardLocation.Waste
-                        if (topWaste != null) {
-                            PlayingCardView(
-                                card = topWaste,
-                                width = cardWidth,
-                                height = cardHeight,
-                                isSelected = isWasteSelected,
-                                onClick = { engine.onWasteClick() },
-                                onDoubleClick = { engine.autoMoveToFoundation(CardLocation.Waste) }
-                            )
-                        } else {
-                            EmptyCardSlot(width = cardWidth, height = cardHeight, label = "")
+                        Box(modifier = Modifier.width(cardWidth * 1.65f).height(cardHeight)) {
+                            if (state.waste.isEmpty()) {
+                                EmptyCardSlot(width = cardWidth, height = cardHeight, label = "")
+                            } else {
+                                val visibleWaste = if (state.drawCount == 3) {
+                                    state.waste.takeLast(3)
+                                } else {
+                                    state.waste.takeLast(1)
+                                }
+                                visibleWaste.forEachIndexed { idx, card ->
+                                    val isTopCard = idx == visibleWaste.lastIndex
+                                    val isBeingDragged = isTopCard && dragState.activeSource is CardLocation.Waste
+                                    val isWasteSelected = isTopCard && state.selection?.location is CardLocation.Waste
+                                    val fanOffset = if (state.drawCount == 3) (idx * 11).dp else 0.dp
+
+                                    DraggableCardItem(
+                                        card = card,
+                                        width = cardWidth,
+                                        height = cardHeight,
+                                        isSelected = isWasteSelected,
+                                        isGhost = isBeingDragged,
+                                        canDrag = isTopCard && !state.isWon,
+                                        modifier = Modifier.offset(x = fanOffset),
+                                        onClick = { if (isTopCard) engine.onWasteClick() },
+                                        onDoubleClick = { if (isTopCard) engine.autoMoveToFoundation(CardLocation.Waste) },
+                                        onDragStart = { origin ->
+                                            dragState.startDrag(CardLocation.Waste, listOf(card), origin)
+                                        },
+                                        onDrag = { delta -> dragState.updateDrag(delta) },
+                                        onDragEnd = { wPx, hPx -> finishDrag(wPx, hPx) }
+                                    )
+                                }
+                            }
                         }
 
-                        Spacer(modifier = Modifier.width(cardWidth))
+                        Spacer(modifier = Modifier.weight(1f))
 
-                        // 4 Foundation Piles
                         val suitHints = listOf("♥", "♦", "♣", "♠")
                         for (i in 0 until 4) {
                             val pile = state.foundations[i]
                             val topCard = pile.lastOrNull()
                             val isSelected = (state.selection?.location as? CardLocation.Foundation)?.index == i
-                            if (topCard != null) {
-                                PlayingCardView(
-                                    card = topCard,
-                                    width = cardWidth,
-                                    height = cardHeight,
-                                    isSelected = isSelected,
-                                    onClick = { engine.onFoundationClick(i) }
-                                )
-                            } else {
-                                EmptyCardSlot(
-                                    width = cardWidth,
-                                    height = cardHeight,
-                                    label = suitHints[i],
-                                    onClick = { engine.onFoundationClick(i) }
-                                )
+                            val isBeingDragged = (dragState.activeSource as? CardLocation.Foundation)?.index == i
+
+                            Box(
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    dragState.foundationBounds[i] = coords.boundsInRoot()
+                                }
+                            ) {
+                                if (topCard != null) {
+                                    DraggableCardItem(
+                                        card = topCard,
+                                        width = cardWidth,
+                                        height = cardHeight,
+                                        isSelected = isSelected,
+                                        isGhost = isBeingDragged,
+                                        canDrag = !state.isWon,
+                                        onClick = { engine.onFoundationClick(i) },
+                                        onDragStart = { origin ->
+                                            dragState.startDrag(CardLocation.Foundation(i), listOf(topCard), origin)
+                                        },
+                                        onDrag = { delta -> dragState.updateDrag(delta) },
+                                        onDragEnd = { wPx, hPx -> finishDrag(wPx, hPx) }
+                                    )
+                                } else {
+                                    EmptyCardSlot(
+                                        width = cardWidth,
+                                        height = cardHeight,
+                                        label = suitHints[i],
+                                        onClick = { engine.onFoundationClick(i) }
+                                    )
+                                }
                             }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Bottom Row: 7 Tableau Columns
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.spacedBy(spacing)
@@ -158,29 +306,79 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
                                 colIndex = colIdx,
                                 cards = state.tableau[colIdx],
                                 selection = state.selection,
+                                dragState = dragState,
                                 cardWidth = cardWidth,
                                 cardHeight = cardHeight,
+                                isGameWon = state.isWon,
+                                onBoundsChanged = { rect -> dragState.tableauBounds[colIdx] = rect },
                                 onCardClick = { cardIdx -> engine.onTableauClick(colIdx, cardIdx) },
                                 onCardDoubleClick = { cardIdx ->
                                     engine.autoMoveToFoundation(CardLocation.Tableau(colIdx, cardIdx))
-                                }
+                                },
+                                onDragEnd = { wPx, hPx -> finishDrag(wPx, hPx) }
+                            )
+                        }
+                    }
+                }
+
+                if (dragState.activeSource != null && dragState.draggedCards.isNotEmpty()) {
+                    val localX = dragState.cardTopLeftInRoot.x - dragState.boardOriginInRoot.x + dragState.dragDelta.x
+                    val localY = dragState.cardTopLeftInRoot.y - dragState.boardOriginInRoot.y + dragState.dragDelta.y
+
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(localX.roundToInt(), localY.roundToInt()) }
+                            .zIndex(50f)
+                    ) {
+                        dragState.draggedCards.forEachIndexed { idx, card ->
+                            PlayingCardFace(
+                                card = card,
+                                width = cardWidth,
+                                height = cardHeight,
+                                isSelected = true,
+                                modifier = Modifier.offset(y = (idx * 22).dp)
                             )
                         }
                     }
                 }
             }
 
-            // Victory Confetti & Win Modal
             if (state.isWon) {
                 ConfettiOverlay()
                 WinBannerDialog(
                     moves = state.moves,
+                    elapsedSeconds = state.elapsedSeconds,
                     onPlayAgain = { engine.newGame() },
                     onQuit = onQuitApp
                 )
             }
         }
     }
+
+    if (pendingDrawToggle) {
+        val nextDraw = if (state.drawCount == 1) 3 else 1
+        AlertDialog(
+            onDismissRequest = { pendingDrawToggle = false },
+            title = { Text("Switch to Draw-$nextDraw?") },
+            text = { Text("Changing draw mode will deal a fresh shuffled game.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDrawToggle = false
+                        engine.toggleDrawMode()
+                    }
+                ) {
+                    Text("Switch & Deal", color = Color(0xFFFFD54F))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDrawToggle = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showRestartDialog) {
         AlertDialog(
             onDismissRequest = { showRestartDialog = false },
@@ -227,22 +425,35 @@ fun SolitaireScreen(onQuitApp: () -> Unit) {
         )
     }
 }
-
 @Composable
 private fun TableauColumnView(
     colIndex: Int,
     cards: List<Card>,
     selection: Selection?,
+    dragState: DragState,
     cardWidth: Dp,
     cardHeight: Dp,
+    isGameWon: Boolean,
+    onBoundsChanged: (Rect) -> Unit,
     onCardClick: (Int) -> Unit,
-    onCardDoubleClick: (Int) -> Unit
+    onCardDoubleClick: (Int) -> Unit,
+    onDragEnd: (Float, Float) -> Unit
 ) {
     val selectedIds = remember(selection) {
         selection?.cards?.map { it.id }?.toSet() ?: emptySet()
     }
+    val draggedIds = remember(dragState.draggedCards) {
+        dragState.draggedCards.map { it.id }.toSet()
+    }
 
-    Box(modifier = Modifier.width(cardWidth).fillMaxHeight()) {
+    Box(
+        modifier = Modifier
+            .width(cardWidth)
+            .fillMaxHeight()
+            .onGloballyPositioned { coords ->
+                onBoundsChanged(coords.boundsInRoot())
+            }
+    ) {
         if (cards.isEmpty()) {
             EmptyCardSlot(
                 width = cardWidth,
@@ -255,30 +466,93 @@ private fun TableauColumnView(
             cards.forEachIndexed { idx, card ->
                 val currentOffset = yOffset
                 val isSelected = card.id in selectedIds
-                PlayingCardView(
+                val isGhost = card.id in draggedIds
+
+                DraggableCardItem(
                     card = card,
                     width = cardWidth,
                     height = cardHeight,
                     isSelected = isSelected,
+                    isGhost = isGhost,
+                    canDrag = card.isFaceUp && !isGameWon,
                     modifier = Modifier.offset(y = currentOffset),
                     onClick = { onCardClick(idx) },
-                    onDoubleClick = { onCardDoubleClick(idx) }
+                    onDoubleClick = { onCardDoubleClick(idx) },
+                    onDragStart = { origin ->
+                        val stack = cards.subList(idx, cards.size).toList()
+                        dragState.startDrag(CardLocation.Tableau(colIndex, idx), stack, origin)
+                    },
+                    onDrag = { delta -> dragState.updateDrag(delta) },
+                    onDragEnd = onDragEnd
                 )
                 yOffset += if (card.isFaceUp) 22.dp else 10.dp
             }
         }
     }
 }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PlayingCardView(
+private fun DraggableCardItem(
     card: Card,
     width: Dp,
     height: Dp,
     isSelected: Boolean,
+    isGhost: Boolean,
+    canDrag: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
-    onDoubleClick: (() -> Unit)? = null
+    onDoubleClick: (() -> Unit)? = null,
+    onDragStart: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: (Float, Float) -> Unit
+) {
+    var topLeftInRoot by remember { mutableStateOf(Offset.Zero) }
+    var sizePx by remember { mutableStateOf(Offset.Zero) }
+
+    val dragModifier = if (canDrag) {
+        Modifier.pointerInput(card.id, canDrag) {
+            detectDragGestures(
+                onDragStart = { onDragStart(topLeftInRoot) },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount)
+                },
+                onDragEnd = { onDragEnd(sizePx.x, sizePx.y) },
+                onDragCancel = { onDragEnd(sizePx.x, sizePx.y) }
+            )
+        }
+    } else Modifier
+
+    Box(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                topLeftInRoot = bounds.topLeft
+                sizePx = Offset(bounds.width, bounds.height)
+            }
+            .alpha(if (isGhost) 0.25f else 1f)
+            .then(dragModifier)
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
+    ) {
+        PlayingCardFace(
+            card = card,
+            width = width,
+            height = height,
+            isSelected = isSelected
+        )
+    }
+}
+@Composable
+private fun PlayingCardFace(
+    card: Card,
+    width: Dp,
+    height: Dp,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(6.dp)
     val borderStroke = if (isSelected) {
@@ -291,11 +565,7 @@ private fun PlayingCardView(
         modifier = modifier
             .width(width)
             .height(height)
-            .clip(shape)
-            .combinedClickable(
-                onClick = onClick,
-                onDoubleClick = onDoubleClick
-            ),
+            .clip(shape),
         shape = shape,
         border = borderStroke,
         shadowElevation = if (isSelected) 8.dp else 2.dp,
@@ -413,6 +683,7 @@ private fun EmptyCardSlot(
 @Composable
 private fun WinBannerDialog(
     moves: Int,
+    elapsedSeconds: Int,
     onPlayAgain: () -> Unit,
     onQuit: () -> Unit
 ) {
@@ -427,7 +698,11 @@ private fun WinBannerDialog(
             )
         },
         title = { Text("You Won!", fontWeight = FontWeight.Bold) },
-        text = { Text("Congratulations! You cleared the deck in $moves moves.") },
+        text = {
+            Text(
+                "Congratulations! You cleared the deck in $moves moves and ${formatTime(elapsedSeconds)}."
+            )
+        },
         confirmButton = {
             Button(onClick = onPlayAgain) {
                 Text("Play Again (Shuffle)")
