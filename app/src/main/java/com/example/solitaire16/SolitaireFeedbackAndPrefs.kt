@@ -36,6 +36,15 @@ class SolitairePrefs(context: Context) {
     fun setSoundEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("sound_enabled", enabled).apply()
     }
+
+    fun getDeckTheme(): DeckTheme {
+        val savedName = prefs.getString("deck_theme", DeckTheme.CLASSIC_BLUE.name)
+        return DeckTheme.entries.firstOrNull { it.name == savedName } ?: DeckTheme.CLASSIC_BLUE
+    }
+
+    fun setDeckTheme(theme: DeckTheme) {
+        prefs.edit().putString("deck_theme", theme.name).apply()
+    }
 }
 
 class SoundEffectsPlayer(private val prefs: SolitairePrefs) {
@@ -56,6 +65,11 @@ class SoundEffectsPlayer(private val prefs: SolitairePrefs) {
     fun playFoundation() {
         if (!prefs.isSoundEnabled()) return
         runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP2, 70) }
+    }
+
+    fun playHint() {
+        if (!prefs.isSoundEnabled()) return
+        runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 65) }
     }
 
     fun playWin() {
